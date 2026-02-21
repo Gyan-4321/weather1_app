@@ -1,127 +1,132 @@
 import streamlit as st
 import requests
-import re
-from dotenv import load_dotenv
 import os
+import re
+import pandas as pd
+from openai import AzureOpenAI
+from dotenv import load_dotenv
 
-# ==============================
-# LOAD ENV
-# ==============================
-
+# Load values from .env file
 load_dotenv()
+
+# ==============================
+# CONFIG
+# ==============================
+
 OPENWEATHER_API_KEY = os.getenv("OPENWEATHER_API_KEY")
+AZURE_OPENAI_ENDPOINT = os.getenv("AZURE_OPENAI_ENDPOINT")
+AZURE_OPENAI_API_KEY = os.getenv("AZURE_OPENAI_API_KEY")
+AZURE_OPENAI_DEPLOYMENT = os.getenv("AZURE_OPENAI_DEPLOYMENT")
 
-# ==============================
-# PAGE CONFIG
-# ==============================
-
-st.set_page_config(
-    page_title="Weather Assistant",
-    page_icon="🌤️",
-    layout="wide"
+client = AzureOpenAI(
+    api_key=AZURE_OPENAI_API_KEY,
+    api_version="2024-02-01",
+    azure_endpoint=AZURE_OPENAI_ENDPOINT
 )
 
-# Background Styling
-st.markdown("""
-<style>
-.stApp {
-    background: linear-gradient(to right, #74ebd5, #ACB6E5);
-}
-.weather-card {
-    background: linear-gradient(135deg, #4facfe, #00f2fe);
-    padding: 40px;
-    border-radius: 20px;
-    color: white;
-    box-shadow: 0 15px 35px rgba(0,0,0,0.3);
-    text-align: center;
-}
-.weather-title {
-    font-size: 32px;
-    font-weight: bold;
-}
-.weather-temp {
-    font-size: 70px;
-    font-weight: bold;
-    margin: 10px 0;
-}
-.weather-desc {
-    font-size: 22px;
-    margin-bottom: 20px;
-}
-.weather-extra {
-    font-size: 18px;
-    margin: 5px 0;
-}
-</style>
-""", unsafe_allow_html=True)
-
-st.title("🌤️ India Weather Assistant")
-st.write("Enter a weather question like: **Weather in Delhi**")
+st.set_page_config(page_title="AI Weather Assistant", layout="wide")
+st.title("🌤️ Your Weather Assistant")
 
 # ==============================
 # WEATHER FUNCTION
 # ==============================
 
 def get_weather(city):
-    url = f"http://api.openweathermap.org/data/2.5/weather?q={city},IN&appid={OPENWEATHER_API_KEY}&units=metric"
+    url = f"http://api.openweathermap.org/data/2.5/weather?q={city}&appid={OPENWEATHER_API_KEY}&units=metric"
     response = requests.get(url)
-
     if response.status_code != 200:
         return None
+    return response.json()
 
-    data = response.json()
+# ==============================
+# AI RESPONSE FUNCTION
+# ==============================
 
-    return {
-        "city": city.title(),
-        "temp": data["main"]["temp"],
-        "description": data["weather"][0]["description"].title(),
-        "humidity": data["main"]["humidity"],
-        "feels_like": data["main"]["feels_like"],
-        "wind": data["wind"]["speed"]
-    }
+def generate_ai_response(user_query, weather_data):
+    prompt = f"""
+    User asked: {user_query}
+
+    Weather data:
+    Temperature: {weather_data['main']['temp']}°C
+    Description: {weather_data['weather'][0]['description']}
+    Humidity: {weather_data['main']['humidity']}%
+    Wind Speed: {weather_data['wind']['speed']} m/s
+
+    Provide a friendly weather explanation.
+    """
+
+    response = client.chat.completions.create(
+        model=AZURE_OPENAI_DEPLOYMENT,
+        messages=[
+            {"role": "system", "content": "You are a helpful weather assistant."},
+            {"role": "user", "content": prompt}
+        ],
+        temperature=0.7
+    )
+
+    return response.choices[0].message.content
 
 # ==============================
 # CITY EXTRACTION
 # ==============================
 
 def extract_city(text):
-    text = text.lower()
-    match = re.search(r"in ([a-zA-Z ]+)", text)
-
-    if not match:
-        return None
-
-    city = match.group(1)
-    city = re.sub(r"\b(city|town|district|state)\b", "", city)
-
-    return city.strip()
+    match = re.search(r"in ([a-zA-Z ]+)", text.lower())
+    return match.group(1).strip() if match else None
 
 # ==============================
-# INPUT
+# UI INPUT
 # ==============================
 
-query = st.text_input("🔎 Ask about weather")
+query = st.text_input("Ask about weather (Example: weather in Delhi)")
+
+display_mode = st.radio(
+    "Select Display Mode:",
+    ["AI Explanation", "Key-Value Format", "Both"],
+    horizontal=True
+)
 
 if query:
 
     city = extract_city(query)
 
     if not city:
-        st.warning("⚠️ Please mention a city. Example: Weather in Mumbai")
+        st.warning("Please mention a city. Example: Weather in Delhi")
     else:
         weather = get_weather(city)
 
         if not weather:
-            st.error("❌ City not found. Please try again.")
+            st.error("City not found.")
         else:
-            st.markdown(f"""
-            <div class="weather-card">
-                <div class="weather-title">🌍 Weather in {weather['city']}</div>
-                <div class="weather-temp">{weather['temp']}°C</div>
-                <div class="weather-desc">☁️ {weather['description']}</div>
-                <hr style="border: 1px solid rgba(255,255,255,0.4);">
-                <div class="weather-extra">🤒 Feels Like: {weather['feels_like']}°C</div>
-                <div class="weather-extra">💧 Humidity: {weather['humidity']}%</div>
-                <div class="weather-extra">🌬️ Wind Speed: {weather['wind']} m/s</div>
-            </div>
-            """, unsafe_allow_html=True)
+
+            # Key-Value Data
+            weather_output = {
+                "City": weather["name"],
+                "Temperature (°C)": weather["main"]["temp"],
+                "Condition": weather["weather"][0]["description"].title(),
+                "Humidity (%)": weather["main"]["humidity"],
+                "Wind Speed (m/s)": weather["wind"]["speed"]
+            }
+
+            # ==============================
+            # DISPLAY BASED ON MODE
+            # ==============================
+
+            if display_mode == "AI Explanation":
+                ai_reply = generate_ai_response(query, weather)
+                st.success(ai_reply)
+
+            elif display_mode == "Key-Value Format":
+                st.subheader("📋 Weather Details")
+                for key, value in weather_output.items():
+                    st.write(f"**{key} :** {value}")
+
+            elif display_mode == "Both":
+                st.subheader("📋 Weather Details")
+                for key, value in weather_output.items():
+                    st.write(f"**{key} :** {value}")
+
+                st.markdown("---")
+                st.subheader("🧠 AI Explanation")
+                ai_reply = generate_ai_response(query, weather)
+                st.success(ai_reply)
